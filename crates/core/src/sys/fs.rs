@@ -19,6 +19,17 @@ pub struct MoveOutcome {
     pub bytes: u64,
 }
 
+/// 持有某个文件的进程（诊断用）
+///
+/// 移动失败时用它回答“被谁占用”。持有者常常是 `explorer.exe`、PowerToys、IDE
+/// 这类与百度无关的进程，不在 `data/processes.json` 白名单里，也不该被结束。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHolder {
+    /// 进程映像名（如 `explorer.exe`）。系统服务可能只有服务短名，两者都没有时为空
+    pub name: String,
+    pub pid: u32,
+}
+
 pub trait FsBackend: Send + Sync {
     fn exists(&self, p: &Path) -> bool;
     fn is_dir(&self, p: &Path) -> bool;
@@ -39,6 +50,15 @@ pub trait FsBackend: Send + Sync {
     /// 但 `root` 之下任何一段都不允许——那意味着目标实际位于别处。
     /// 纯词法前缀比较挡不住这种情况，移动与占位前必须先过这一关。
     fn resolves_within(&self, root: &Path, target: &Path) -> bool;
+    /// 查询正在锁定 `p` 的进程（Restart Manager）
+    ///
+    /// 查不到、路径不存在、会话建立失败时一律返回空列表：诊断是尽力而为，
+    /// 绝不能因为它失败而中断清理。
+    fn locked_by(&self, p: &Path) -> Vec<FileHolder>;
+    /// 是否有任意进程持有 `paths` 中至少一项（单次 Restart Manager 会话）
+    ///
+    /// 批量查询只能回答“有没有”，不能回答“哪一个”，用于预检的快速前置判断。
+    fn any_locked(&self, paths: &[&Path]) -> bool;
     /// 把目录权限收紧为「仅 SYSTEM 与 Administrators 完全控制」并断开继承
     fn restrict_to_admins(&self, p: &Path) -> Result<()>;
     /// 移动（同卷为原子改名；跨卷为 copy+校验+删源）
@@ -58,6 +78,13 @@ pub trait FsBackend: Send + Sync {
 /// 会让无深度限制的递归耗尽栈空间（发布构建是 `panic = "abort"`，进程会直接终止）。
 /// 目录层级远超这个数字的安装目录不存在，因此撞到上限只可能是环。
 const MAX_DEPTH: usize = 64;
+
+/// 同卷改名失败后重试前的等待时长。
+///
+/// 与 `backup::delete_backup` 的删除重试保持一致：杀毒软件扫描、索引器、预览
+/// 窗格造成的占用是瞬时的，稍等片刻通常就会释放。DLL 被进程长期映射时重试
+/// 必然无效，那种情况只能靠 [`FsBackend::locked_by`] 说明原因。
+const RENAME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// 路径是否是重解析点（不跟随最后一个组件）
 fn is_reparse(p: &Path) -> bool {
@@ -222,6 +249,110 @@ fn dir_size_at(p: &Path, depth: usize) -> std::io::Result<u64> {
     Ok(total)
 }
 
+// ───────────────────────── 文件占用诊断 ─────────────────────────
+
+/// 查询正在锁定给定路径的进程。任何一步失败都返回空列表。
+///
+/// Restart Manager 是 Windows 官方回答“谁占着这个文件”的接口。注意其返回类型
+/// 是 `Win32::Foundation` 里的 newtype `WIN32_ERROR`，成功判据为
+/// [`ERROR_SUCCESS`]，不能与裸 `u32` 的 `!= 0` 比较。
+///
+/// 一次会话可以登记多个路径，但结果不标注归属：需要“哪个进程锁着哪个文件”时
+/// 必须一次只登记一个。
+fn session_holders(files: &[&Path]) -> Vec<FileHolder> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::RestartManager::{
+        CCH_RM_SESSION_KEY, RmEndSession, RmStartSession,
+    };
+
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let mut handle = 0u32;
+    // RmStartSession 要求缓冲区至少 CCH_RM_SESSION_KEY + 1 个 wchar，并会把
+    // 会话键回填进去；本实现只用句柄，不使用键的内容
+    let mut key = [0u16; (CCH_RM_SESSION_KEY + 1) as usize];
+    if unsafe { RmStartSession(&mut handle, None, windows::core::PWSTR(key.as_mut_ptr())) }
+        != ERROR_SUCCESS
+    {
+        return Vec::new();
+    }
+    let holders = query_holders(handle, files);
+    unsafe {
+        let _ = RmEndSession(handle);
+    }
+    holders
+}
+
+/// 在已建立的会话内执行查询。调用方负责随后调用 `RmEndSession`。
+fn query_holders(handle: u32, files: &[&Path]) -> Vec<FileHolder> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::RestartManager::{RM_PROCESS_INFO, RmGetList, RmRegisterResources};
+    use windows::core::PCWSTR;
+
+    // 宽字符串的生命周期必须长于 PCWSTR 数组，先整体构造再取指针
+    let wide: Vec<Vec<u16>> = files
+        .iter()
+        .map(|p| crate::sys::wide(&p.to_string_lossy()))
+        .collect();
+    let ptrs: Vec<PCWSTR> = wide.iter().map(|w| PCWSTR(w.as_ptr())).collect();
+    if unsafe { RmRegisterResources(handle, Some(&ptrs), None, None) } != ERROR_SUCCESS {
+        return Vec::new();
+    }
+
+    // 第一次调用只为取得条目数：缓冲区传 None，函数回填 needed 后按设计返回
+    // ERROR_MORE_DATA，忽略这个返回值是有意的
+    let mut needed = 0u32;
+    let mut count = 0u32;
+    let mut reasons = 0u32;
+    let _ = unsafe { RmGetList(handle, &mut needed, &mut count, None, &mut reasons) };
+    if needed == 0 {
+        return Vec::new();
+    }
+
+    let mut infos = vec![RM_PROCESS_INFO::default(); needed as usize];
+    count = needed;
+    if unsafe {
+        RmGetList(
+            handle,
+            &mut needed,
+            &mut count,
+            Some(infos.as_mut_ptr()),
+            &mut reasons,
+        )
+    } != ERROR_SUCCESS
+    {
+        return Vec::new();
+    }
+    infos.truncate(count.min(infos.len() as u32) as usize);
+
+    let mut out: Vec<FileHolder> = Vec::with_capacity(infos.len());
+    for info in &infos {
+        // 同一进程可能因登记了多个资源而被列出多次
+        let holder = FileHolder {
+            name: pick_holder_name(info),
+            pid: info.Process.dwProcessId,
+        };
+        if !out.contains(&holder) {
+            out.push(holder);
+        }
+    }
+    out
+}
+
+/// 返回一个可读的持有者名称：优先取进程映像名，其次取服务短名，两者都没有时留空
+fn pick_holder_name(info: &windows::Win32::System::RestartManager::RM_PROCESS_INFO) -> String {
+    fn decode(buf: &[u16]) -> String {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..end]).trim().to_owned()
+    }
+    let app = decode(&info.strAppName);
+    if !app.is_empty() {
+        return app;
+    }
+    decode(&info.strServiceShortName)
+}
+
 // ───────────────────────────────── Win32 实现 ─────────────────────────────────
 
 pub struct Win32Fs;
@@ -326,6 +457,14 @@ impl FsBackend for Win32Fs {
         true
     }
 
+    fn locked_by(&self, p: &Path) -> Vec<FileHolder> {
+        session_holders(&[p])
+    }
+
+    fn any_locked(&self, paths: &[&Path]) -> bool {
+        !session_holders(paths).is_empty()
+    }
+
     /// 把目录权限收紧为「仅 SYSTEM 与 Administrators 完全控制」，并断开继承。
     ///
     /// `D:P` 表示受保护的 DACL：不继承父目录的任何 ACE，因此无论目录由谁创建，
@@ -345,9 +484,17 @@ impl FsBackend for Win32Fs {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
 
-        // 同卷：原子改名
+        // 同卷：原子改名。失败后重试一次，覆盖瞬时占用
         if self.same_volume(from, to) {
-            std::fs::rename(from, to).map_err(|e| Error::io(from, e))?;
+            if let Err(first) = std::fs::rename(from, to) {
+                std::thread::sleep(RENAME_RETRY_DELAY);
+                std::fs::rename(from, to).map_err(|second| {
+                    Error::io(
+                        from,
+                        std::io::Error::other(format!("{first}；重试仍失败：{second}")),
+                    )
+                })?;
+            }
             return Ok(MoveOutcome {
                 to: to.to_path_buf(),
                 cross_volume: false,
@@ -590,5 +737,55 @@ mod tests {
 
         unlink_dir(&loop_link);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 被独占打开的文件必须能查到持有者。
+    ///
+    /// 这是 `locked_by` 唯一的真实性保证：调用写错（返回值判据、两次取列表的
+    /// 顺序、缓冲区长度）会静默退化成空列表，其他测试发现不了。
+    #[test]
+    fn locked_by_reports_the_holding_process() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp("bc_fs_lock");
+        let f = dir.join("locked.dll");
+        std::fs::write(&f, b"x").unwrap();
+
+        // 共享模式 0：其他句柄既不能改名也不能删除，与 DLL 被映射时的表现一致
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&f)
+            .unwrap();
+
+        let holders = Win32Fs::new().locked_by(&f);
+        drop(held);
+
+        assert!(
+            holders.iter().any(|h| h.pid == std::process::id()),
+            "应报告本进程持有该文件，实际 {holders:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 无人持有或路径不存在时都必须返回空列表。诊断是尽力而为，
+    /// 查不到不能变成清理失败。
+    #[test]
+    fn locked_by_is_empty_when_nothing_holds_the_file() {
+        let dir = temp("bc_fs_lock_free");
+        let f = dir.join("free.dll");
+        std::fs::write(&f, b"x").unwrap();
+
+        let fs = Win32Fs::new();
+        assert!(fs.locked_by(&f).is_empty());
+
+        let missing = dir.join("missing.dll");
+        assert!(
+            fs.locked_by(&missing).is_empty(),
+            "不存在的路径也必须安全返回空"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

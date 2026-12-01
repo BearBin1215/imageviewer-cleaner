@@ -1,6 +1,11 @@
 //! ③ 清理层 —— 结束进程、断开关联、移动文件、刷新、校验
 //!
 //! 顺序不可颠倒：先解除文件占用，再断关联，最后移文件。
+//!
+//! “解除占用”只覆盖 `data/processes.json` 里的百度进程。实测中目标文件还可能
+//! 被 explorer.exe、PowerToys、IDE 等**非目标进程**映射（外壳扩展 DLL 被加载后
+//! 卸载不掉），此时移动必然失败。因此移动失败属于正常分支：如实上报失败并
+//! 指出持有者即可，不要升级为致命错误。
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -14,6 +19,7 @@ use crate::guard;
 use crate::model::{Action, ComponentId, RegItem};
 use crate::progress::Reporter;
 use crate::sys::SysContext;
+use crate::sys::fs::FileHolder;
 use crate::sys::process::ProcessInfo;
 
 /// 清理参数。超时可覆盖，测试时置 0 即可跳过等待。
@@ -229,6 +235,8 @@ pub fn move_files(
                 let Ok(entries) = std::fs::read_dir(&target) else {
                     continue;
                 };
+                let mut moved = 0usize;
+                let mut skipped = 0usize;
                 for e in entries.flatten() {
                     let child_rel = format!("{rel}\\{}", e.file_name().to_string_lossy());
                     let child = install_dir.join(&child_rel);
@@ -238,9 +246,21 @@ pub fn move_files(
                     if !sys.fs.exists(&child) {
                         continue;
                     }
-                    move_one(sys, q, journal, &child_rel, rep)?;
+                    if move_one(sys, q, journal, &child_rel, &child, rep)? {
+                        moved += 1;
+                    } else {
+                        skipped += 1;
+                    }
                 }
-                rep.success(format!("已清空 {rel} 的内容（保留目录本身）"));
+                // 只有真的搬空才报“已清空”：有子项被占用跳过时目录尚未清空，
+                // 否则会与汇总里的“N 项未能处理”自相矛盾
+                if skipped == 0 {
+                    rep.success(format!("已清空 {rel} 的内容（保留目录本身）"));
+                } else {
+                    rep.warn(format!(
+                        "【{rel}】仍有 {skipped} 项未能移走，目录未清空（已移走 {moved} 项）"
+                    ));
+                }
                 continue;
             }
 
@@ -255,33 +275,66 @@ pub fn move_files(
                 continue;
             }
             guard::assert_not_redirected(sys, install_dir, &target)?;
-            move_one(sys, q, journal, rel, rep)?;
+            move_one(sys, q, journal, rel, &target, rep)?;
         }
     }
     Ok(())
 }
 
-/// 移动单个目标。移动本身失败（被占用等）**不致命**——记录并继续；
-/// 只有 manifest 落盘失败才向上传播（动作已入内存清单，会被回滚）。
+/// 移动单个目标，返回是否移动成功。移动本身失败（被占用等）**不致命**，记录
+/// 后继续；只有 manifest 落盘失败才向上传播（动作已入内存清单，会被回滚）。
+///
+/// `abs` 是目标的绝对路径，仅在失败时用于查询持有者。
 fn move_one(
     sys: &SysContext,
     q: &Quarantine,
     journal: &mut Journal,
     rel: &str,
+    abs: &Path,
     rep: &Reporter,
-) -> Result<()> {
+) -> Result<bool> {
     match q.move_into(sys, rel) {
         Ok((action, bytes)) => {
             journal.bytes_reclaimed += bytes;
             journal.record(action)?;
             rep.success(format!("已移入隔离区：{rel}"));
+            Ok(true)
         }
         Err(e) => {
-            rep.warn(format!("移动失败，跳过：{rel}：{e}"));
+            // 持有者可能是 explorer.exe 这类不该被杀、也不会自行放手的进程，
+            // 只能查出来交给用户处理
+            let hint = match describe_holders(&sys.fs.locked_by(abs)) {
+                Some(list) => format!("；被 {list} 占用，请关闭这些程序后重试"),
+                None => String::new(),
+            };
+            rep.warn(format!("移动失败，跳过：{rel}：{e}{hint}"));
             journal.failures += 1;
+            Ok(false)
         }
     }
-    Ok(())
+}
+
+/// 把持有者列表拼成 `explorer.exe (PID 11196)、Trae CN (PID 25392)`。
+///
+/// 空列表返回 `None`：查不到持有者时不臆造原因。界面与日志共用这份措辞，
+/// 避免同一概念在两处出现不同说法。
+pub fn describe_holders(holders: &[FileHolder]) -> Option<String> {
+    if holders.is_empty() {
+        return None;
+    }
+    Some(
+        holders
+            .iter()
+            .map(|h| {
+                if h.name.is_empty() {
+                    format!("PID {}", h.pid)
+                } else {
+                    format!("{} (PID {})", h.name, h.pid)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("、"),
+    )
 }
 
 /// 让关联改动立即生效
@@ -527,6 +580,103 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(q.dir);
+    }
+
+    /// 有子项被占用跳过时不得上报“已清空”。
+    ///
+    /// 占用导致 `rename` 失败时目录并未清空，报“已清空”会与汇总里的
+    /// “有 N 项未能处理”自相矛盾。
+    #[test]
+    fn move_files_does_not_claim_cleared_when_a_child_is_locked() {
+        use crate::progress::{Level, Progress};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tables = Tables::load().unwrap();
+        let dir = std::env::temp_dir().join("bc_clean_locked_child");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(r"module\ImageViewer")).unwrap();
+        std::fs::write(dir.join(r"module\ImageViewer\Qt5Core.dll"), b"qt").unwrap();
+        let locked = dir.join(r"module\ImageViewer\locked.dll");
+        std::fs::write(&locked, b"x").unwrap();
+
+        // 共享模式 0：模拟被进程映射的 DLL，改名会失败
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+
+        let sys = sys_with(InMemoryRegistry::new(), FakeProcesses::new());
+        let q = Quarantine::new(&dir, &dir, "t");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rep = Reporter::new(tx, Box::new(|| {}));
+
+        let mut j = journal();
+        move_files(
+            &sys,
+            &tables,
+            &dir,
+            &[ComponentId::ImageViewer],
+            &q,
+            &mut j,
+            &rep,
+        )
+        .unwrap();
+        drop(held);
+
+        let logs: Vec<(Level, String)> = rx
+            .try_iter()
+            .filter_map(|p| match p {
+                Progress::Log { level, text } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+
+        assert!(
+            logs.iter()
+                .any(|(l, t)| *l == Level::Warn && t.contains("仍有 1 项未能移走")),
+            "被占用跳过时必须如实报告：{logs:?}"
+        );
+        assert!(
+            !logs.iter().any(|(_, t)| t.contains("已清空")),
+            "有子项没搬走时不得报“已清空”：{logs:?}"
+        );
+        // 没被占用的那一项照常搬走
+        assert!(!dir.join(r"module\ImageViewer\Qt5Core.dll").exists());
+        assert_eq!(j.failures, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(q.dir);
+    }
+
+    /// 持有者提示的文案：名字加 PID，查不到返回 `None`（不臆造原因）。
+    #[test]
+    fn describe_holders_lists_name_and_pid() {
+        let holders = vec![
+            FileHolder {
+                name: "explorer.exe".into(),
+                pid: 11196,
+            },
+            FileHolder {
+                name: "Trae CN".into(),
+                pid: 25392,
+            },
+        ];
+        assert_eq!(
+            describe_holders(&holders).as_deref(),
+            Some("explorer.exe (PID 11196)、Trae CN (PID 25392)")
+        );
+        assert!(describe_holders(&[]).is_none());
+    }
+
+    /// 只有 PID 没有名字时（如系统服务）退化为 `PID <n>`，不留空字符串。
+    #[test]
+    fn describe_holders_falls_back_to_pid() {
+        let holders = vec![FileHolder {
+            name: String::new(),
+            pid: 4,
+        }];
+        assert_eq!(describe_holders(&holders).as_deref(), Some("PID 4"));
     }
 
     #[test]

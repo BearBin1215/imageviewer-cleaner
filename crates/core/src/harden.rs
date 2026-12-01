@@ -113,7 +113,7 @@ mod tests {
             );
             assert!(
                 !t.component.moves_dir_contents(),
-                "{:?} 是「清空目录内容」型组件，目录本身要保留，不该整目录占位",
+                "{:?} 是“清空目录内容”型组件，目录本身要保留，不该整目录占位",
                 t.component
             );
         }

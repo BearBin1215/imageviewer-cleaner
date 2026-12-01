@@ -634,6 +634,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&qroot);
     }
 
+    /// 目标被外部进程占用时，清理仍应完成，并把未处理项如实计入汇总。
+    ///
+    /// 这是 `Summary.failed` 到界面「有 N 项未能处理」那条链路的回归点：
+    /// 移动失败被设计成非致命，一旦有人把它改成静默跳过，这里会失败。
+    #[test]
+    fn cleanup_counts_locked_targets_as_failed() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (sys, dir) = fake_env("bc_orch_locked");
+        let tables = Tables::load().unwrap();
+        let qroot = std::env::temp_dir().join("bc_orch_locked_q");
+        let _ = std::fs::remove_dir_all(&qroot);
+
+        // 独占打开一个目标，模拟被外部程序映射住的 DLL
+        let locked = dir.join(r"module\ImageViewer\Qt5Core.dll");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+
+        let cfg = CleanupConfig::new(vec![ComponentId::ImageViewer])
+            .with_harden(true)
+            .with_quarantine_root(qroot.clone())
+            .without_acl_restriction();
+
+        let summary = run_cleanup(&sys, &tables, &cfg, &Reporter::silent()).unwrap();
+        drop(held);
+
+        // 看图目录里两项：被占用的留在原地，另一项照常搬走
+        assert_eq!(summary.files_moved, 1);
+        assert_eq!(summary.failed, 1, "被占用的目标必须计入失败项");
+        assert!(locked.is_file(), "被占用的目标应留在原处");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&qroot);
+    }
+
     #[test]
     fn detect_only_makes_no_changes() {
         let (sys, dir) = fake_env("bc_orch_detect_only");

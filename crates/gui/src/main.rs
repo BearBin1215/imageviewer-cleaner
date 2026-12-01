@@ -393,7 +393,7 @@ impl App {
                         self.log.push((
                             Level::Info,
                             "请现在启动百度网盘，确认它能正常使用。\
-                             若反复启动失败或弹出兼容模式窗口，请立即用「还原」恢复。"
+                             若反复启动失败或弹出兼容模式窗口，请立即用【还原】恢复。"
                                 .to_owned(),
                         ));
                         // 隔离区目录随汇总返回，无需再扫描一遍备份
@@ -627,6 +627,37 @@ impl eframe::App for App {
                     None => {}
                 }
 
+                // ── 占用预检 ──
+                // 只报告「不会被自动结束」的持有者：白名单里的百度进程在清理开始时
+                // 会先被结束，届时占用自动释放，列出来只会制造噪音。
+                if let Some(d) = &self.detection
+                    && !d.locked_targets.is_empty()
+                {
+                    ui.add_space(6.0);
+                    theme::card(ui, |ui| {
+                        theme::row(ui, 12, |ui| {
+                            ui.vertical(|ui| {
+                                theme::strong(ui, "有目标正被其他程序占用");
+                                theme::weak(
+                                    ui,
+                                    "下列文件由不会自动退出的程序持有，清理时可能移不走。\
+                                     关闭它们后点“重新探测”即可消除。",
+                                );
+                                for t in &d.locked_targets {
+                                    let who =
+                                        clean::describe_holders(&t.holders).unwrap_or_default();
+                                    ui.label(
+                                        RichText::new(format!("{}    ← {who}", t.relative))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(theme::level_color(Level::Warn)),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                }
+
                 ui.add_space(6.0);
 
                 // ── 防复发加固 ──
@@ -645,7 +676,7 @@ impl eframe::App for App {
                             .response
                             .on_hover_text(
                                 "不影响网盘正常启动，默认开启；\n\
-                                 若个别环境异常，可关闭本开关，或清理后用「还原」恢复。",
+                                 若个别环境异常，可关闭本开关，或清理后用【还原】恢复。",
                             );
                         });
                     });
@@ -699,7 +730,7 @@ impl eframe::App for App {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("若网盘反复启动失败、或弹出兼容模式窗口，请立即点「还原」。")
+                        RichText::new("若网盘反复启动失败、或弹出兼容模式窗口，请立即点【还原】。")
                             .size(12.5)
                             .color(theme::WARN),
                     );
@@ -747,13 +778,15 @@ impl eframe::App for App {
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("建议先右键任务栏的网盘图标退出，这样不会被记成异常退出。")
-                                .size(13.0)
-                                .color(theme::TEXT),
+                            RichText::new(
+                                "建议先右键任务栏的网盘图标退出，这样不会被记成异常退出。",
+                            )
+                            .size(13.0)
+                            .color(theme::TEXT),
                         );
                         theme::weak(
                             ui,
-                            "直接继续则强制结束进程，网盘下次启动可能提示「异常退出」，点取消即可。",
+                            "直接继续则强制结束进程，网盘下次启动可能提示“异常退出”，点取消即可。",
                         );
                         ui.add_space(12.0);
                     }
@@ -866,15 +899,10 @@ impl eframe::App for App {
                 .show(ui.ctx(), |ui| {
                     ui.set_width(460.0);
                     dialog_title(ui, "确认还原");
-                    ui.label(
-                        RichText::new("将把所选备份的内容还原回原位置。")
-                            .size(13.0)
-                            .color(theme::TEXT),
-                    );
                     ui.add_space(6.0);
                     theme::weak(
                         ui,
-                        "请确认这一份就是你刚才清理时生成的。来源不明的备份不要还原。",
+                        "务必确认该备份是你清理时生成的。来源不明的备份不要还原。",
                     );
                     ui.add_space(10.0);
 

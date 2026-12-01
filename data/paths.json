@@ -14,9 +14,10 @@
     "E:\\BaiduNetdisk",
     "E:\\Program Files\\BaiduNetdisk"
   ],
+  "_comment_installdir": "8.10.5.101 实测：Software\\Baidu\\BaiduNetdisk\\InstallDir 已不存在，安装路径改由 Software\\Baidu\\BaiduYunGuanjia\\installDir 记录（键名沿用旧产品名「云管家」，HKCU 与 HKLM\\WOW6432Node 两处同名，值同时含 Version 与 AllUser）。该键不是关联项、也不是可清理目标——它记的是客户端自身的安装位置。",
   "install_dir_registry_value": {
-    "sub": "Software\\Baidu\\BaiduNetdisk",
-    "value": "InstallDir"
+    "sub": "Software\\Baidu\\BaiduYunGuanjia",
+    "value": "installDir"
   },
 
   "_comment_required": "主客户端完整性判据：清理开始前存在的文件，清理结束后必须仍然存在；从有到无即视为清理破坏了客户端，立即回滚。清理前就缺失的文件不参与校验（版本差异或用户手动处理所致，与本次清理无关）。vastplayer.dll 与 video_player.asar 是实测确认的启动必需项——客户端启动时会无条件拉起 plugin_id=3 的插件宿主加载 vastplayer.dll，并核对 resources 下的 asar 包。",

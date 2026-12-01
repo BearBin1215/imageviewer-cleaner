@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crate::data::Tables;
 use crate::error::{Error, Result};
-use crate::model::{Component, ComponentId, Detection, PlaceholderKind, RegItem};
+use crate::model::{Component, ComponentId, Detection, LockedTarget, PlaceholderKind, RegItem};
 use crate::sys::SysContext;
+use crate::sys::fs::FileHolder;
 
 pub fn detect(sys: &SysContext, tables: &Tables) -> Result<Detection> {
     let target_user_sid = sid::resolve_target_user_sid(sys)?;
@@ -27,12 +28,14 @@ pub fn detect(sys: &SysContext, tables: &Tables) -> Result<Detection> {
     let candidates = scan_registry(tables, &target_user_sid);
     let registry_items = existing_registry_items(sys, &candidates);
     let components = scan_components(sys, tables, &install_dir, &registry_items);
+    let locked_targets = scan_locks(sys, tables, &install_dir);
 
     Ok(Detection {
         target_user_sid,
         components,
         registry_items,
         install_dir,
+        locked_targets,
     })
 }
 
@@ -196,6 +199,77 @@ pub fn scan_components(
     out
 }
 
+/// 清理阶段实际会尝试搬走的相对路径。
+///
+/// 「清空目录内容」型组件展开成目录的直接子项，其余组件就是 [`component_rels`]
+/// 里存在的那几项。展开规则必须与 `clean::move_files` 一致，否则界面预判的失败
+/// 与真正失败的不会是同一批。
+fn movable_rels(sys: &SysContext, install_dir: &Path, id: ComponentId) -> Vec<String> {
+    let mut out = Vec::new();
+    for rel in component_rels(install_dir, id) {
+        if !id.moves_dir_contents() {
+            if sys.fs.exists(&install_dir.join(&rel)) {
+                out.push(rel);
+            }
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(install_dir.join(&rel)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            out.push(format!("{rel}\\{}", e.file_name().to_string_lossy()));
+        }
+    }
+    out
+}
+
+/// 预检：找出清理开始前就被「本工具不会结束的进程」占用的目标。
+///
+/// 白名单内的进程会被清理阶段先结束，它们持有的文件届时自动释放，报出来只是
+/// 噪音；真正麻烦的是 explorer.exe、PowerToys、IDE 这类不该被杀、也不会自己
+/// 放手的持有者——那类占用会导致移动失败，必须提前告诉用户。
+fn scan_locks(sys: &SysContext, tables: &Tables, install_dir: &Path) -> Vec<LockedTarget> {
+    // 先把全部目标收齐，再一次性问「有人持有吗」：绝大多数机器上答案是否定的，
+    // 一问就结束，省掉与目标数同量级的会话开销（8.10.5.101 的 module\ImageViewer
+    // 一个组件就有 150 多个文件）。
+    let mut rels = Vec::new();
+    for id in ComponentId::ALL {
+        if id == ComponentId::RegistryAssoc {
+            continue;
+        }
+        rels.extend(movable_rels(sys, install_dir, id));
+    }
+    let paths: Vec<PathBuf> = rels.iter().map(|r| install_dir.join(r)).collect();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    if !sys.fs.any_locked(&refs) {
+        return Vec::new();
+    }
+
+    // 有命中才逐项归属：批量会话不返回「哪个进程锁着哪个文件」
+    let mut out = Vec::new();
+    for rel in rels {
+        let holders = holders_outside_whitelist(sys.fs.locked_by(&install_dir.join(&rel)), tables);
+        if !holders.is_empty() {
+            out.push(LockedTarget {
+                relative: rel,
+                holders,
+            });
+        }
+    }
+    out
+}
+
+/// 过滤掉「清理开始时会先被结束」的持有者。
+///
+/// 白名单比对必须走 [`crate::data::ProcessesTable::is_target`]，与结束进程用的是
+/// 同一套精确匹配——两处各写一份匹配规则，就会出现「预检说没事、清理却失败」。
+fn holders_outside_whitelist(holders: Vec<FileHolder>, tables: &Tables) -> Vec<FileHolder> {
+    holders
+        .into_iter()
+        .filter(|h| !tables.processes.is_target(&h.name))
+        .collect()
+}
+
 /// 把字节数转成人类可读的短文本（如 `156 MB`、`3 KB`）。
 ///
 /// 探测详情与界面日志共用；调用方按需自行加括号等修饰。
@@ -322,15 +396,18 @@ mod tests {
         let other = std::env::temp_dir().join("bc_detect_reg_dir");
         let _ = std::fs::create_dir_all(&other);
         std::fs::write(other.join("BaiduNetdisk.exe"), b"x").unwrap();
+        // 键路径取自数据表，测试不另维护一份「安装路径记在哪里」的认知：
+        // 数据表改了而测试仍指向旧键时，这条断言会静默空转
+        let tables = Tables::load().unwrap();
+        let rv = &tables.paths.install_dir_registry_value;
         reg.set_value(
-            &crate::model::RegPath::user_software(SID).join(r"Software\Baidu\BaiduNetdisk"),
-            "InstallDir",
+            &crate::model::RegPath::user_software(SID).join(&rv.sub),
+            &rv.value,
             &other.to_string_lossy(),
         );
         // 进程指向 tmp
         proc.add("BaiduNetdisk.exe", 100, Some(tmp.join("BaiduNetdisk.exe")));
 
-        let tables = Tables::load().unwrap();
         let sys = ctx(reg, proc);
         let found = locate_install_dir(&sys, &tables, SID).unwrap();
         assert_eq!(found, tmp, "进程镜像路径应优先于注册表");
@@ -346,12 +423,13 @@ mod tests {
         std::fs::write(dir.join("BaiduNetdisk.exe"), b"x").unwrap();
 
         let reg = InMemoryRegistry::new();
+        let tables = Tables::load().unwrap();
+        let rv = &tables.paths.install_dir_registry_value;
         reg.set_value(
-            &crate::model::RegPath::user_software(SID).join(r"Software\Baidu\BaiduNetdisk"),
-            "InstallDir",
+            &crate::model::RegPath::user_software(SID).join(&rv.sub),
+            &rv.value,
             &dir.to_string_lossy(),
         );
-        let tables = Tables::load().unwrap();
         let sys = ctx(reg, FakeProcesses::new());
         assert_eq!(locate_install_dir(&sys, &tables, SID).unwrap(), dir);
 
@@ -361,12 +439,13 @@ mod tests {
     #[test]
     fn registry_result_rejected_if_marker_missing() {
         let reg = InMemoryRegistry::new();
+        let tables = Tables::load().unwrap();
+        let rv = &tables.paths.install_dir_registry_value;
         reg.set_value(
-            &crate::model::RegPath::user_software(SID).join(r"Software\Baidu\BaiduNetdisk"),
-            "InstallDir",
+            &crate::model::RegPath::user_software(SID).join(&rv.sub),
+            &rv.value,
             r"Z:\definitely\not\here",
         );
-        let tables = Tables::load().unwrap();
         let sys = ctx(reg, FakeProcesses::new());
 
         // 注册表指向不存在的目录 → 该值必须被拒绝。
@@ -656,5 +735,69 @@ mod tests {
         );
         // 扩展名维度应产生大量项
         assert!(items.len() > 100, "项数应超过 100，实际 {}", items.len());
+    }
+
+    /// 预检只报告「不会被结束」的持有者：白名单里的百度进程开清理时会先退出，
+    /// 它们持有的目标不该出现在提示里。
+    #[test]
+    fn whitelisted_holders_are_not_reported() {
+        let tables = Tables::load().unwrap();
+        let holders = vec![
+            FileHolder {
+                name: "BaiduNetdisk.exe".into(),
+                pid: 100,
+            },
+            FileHolder {
+                name: "explorer.exe".into(),
+                pid: 200,
+            },
+            FileHolder {
+                name: "baidunetdiskhost.exe".into(),
+                pid: 300,
+            },
+        ];
+        assert_eq!(
+            holders_outside_whitelist(holders, &tables),
+            vec![FileHolder {
+                name: "explorer.exe".into(),
+                pid: 200,
+            }],
+            "白名单内的进程在清理时会先被结束，不得出现在预检里"
+        );
+    }
+
+    /// 被外部进程独占的目标必须出现在预检结果里，并带上持有者。
+    #[test]
+    fn scan_locks_reports_externally_held_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tables = Tables::load().unwrap();
+        let dir = std::env::temp_dir().join("bc_detect_locks");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(r"module\ImageViewer")).unwrap();
+
+        // 没被占用的那个不该出现
+        std::fs::write(dir.join(r"module\ImageViewer\a_free.dll"), b"a").unwrap();
+        let locked = dir.join(r"module\ImageViewer\b_locked.dll");
+        std::fs::write(&locked, b"b").unwrap();
+
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+        let sys = ctx(InMemoryRegistry::new(), FakeProcesses::new());
+        let locks = scan_locks(&sys, &tables, &dir);
+        drop(held);
+
+        assert_eq!(locks.len(), 1, "只应报告被占用的那一项：{locks:?}");
+        assert_eq!(locks[0].relative, r"module\ImageViewer\b_locked.dll");
+        assert!(
+            locks[0].holders.iter().any(|h| h.pid == std::process::id()),
+            "持有者应是本测试进程：{:?}",
+            locks[0].holders
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

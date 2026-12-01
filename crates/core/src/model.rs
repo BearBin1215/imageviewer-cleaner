@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::sys::fs::FileHolder;
+
 /// 清理目标组件
 ///
 /// 勾选状态独立保存：看图与播放器是两件独立的事，用户可以只清其中一样。
@@ -135,8 +137,9 @@ impl ComponentId {
                 // 下载也无法被调用，所以要占位。
                 r"module\BrowserEngine\BaiduNetdiskPlayerLaunch.exe",
                 // 旧构建引擎：运行中的宿主加载的是 BrowserEngine 下的同名文件
-                // （实测基线 8.8.8.101 中二者分别为 2.2.4.10 与 2.2.4.14），它不在
-                // browserengine.dll 的启动校验清单里。同样要占位。
+                // （实测基线 8.10.5.101 中二者分别为 2.2.1.38 与 2.2.4.148；版本号
+                // 随客户端更新漂移，判据是「宿主只加载 BrowserEngine 下那一份」），
+                // 它不在 browserengine.dll 的启动校验清单里。同样要占位。
                 r"module\VastPlayer\vastplayer.dll",
                 // 上面那份旧引擎的 D3D9 运行库。插件宿主加载的确实是这一份（按模块
                 // 完整路径确认），但实测确认移除后宿主会回落到 System32 下的同一份
@@ -246,6 +249,21 @@ pub struct Detection {
     /// 实际存在的注册表关联项，供展示与清理使用。
     /// 探测阶段已按存在性过滤，候选清单中不存在的项不在其中。
     pub registry_items: Vec<RegItem>,
+    /// 清理开始前就已被「本工具不会结束的进程」占用的目标。
+    ///
+    /// 只用于提前告知，不参与清理决策：真正搬不搬得动以清理阶段的结果为准。
+    /// 持有者是 `data/processes.json` 白名单里的进程时不进这里——清理开始会先
+    /// 结束它们，报出来只是噪音。
+    pub locked_targets: Vec<LockedTarget>,
+}
+
+/// 一个被非目标进程占用的清理目标
+#[derive(Debug, Clone)]
+pub struct LockedTarget {
+    /// 相对安装目录的路径，如 `module\ImageViewer\Qt5Core.dll`
+    pub relative: String,
+    /// 不会因清理而自行释放的持有者
+    pub holders: Vec<FileHolder>,
 }
 
 /// 一条待清理的注册表项

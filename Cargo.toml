@@ -5,7 +5,7 @@ members = ["crates/core", "crates/gui"]
 [workspace.package]
 version = "0.3.2"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/BearBin1215/imageviewer-cleaner"
 

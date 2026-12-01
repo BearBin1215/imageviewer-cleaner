@@ -121,10 +121,10 @@ pub fn resolve_target_user_sid(sys: &SysContext) -> Result<String> {
         }
         _ => {
             // ② 多候选：用控制台用户消歧
-            if let Some(console) = console_user_sid(sys) {
-                if hits.iter().any(|h| h == &console) {
-                    return Ok(console);
-                }
+            if let Some(console) = console_user_sid(sys)
+                && hits.iter().any(|h| h == &console)
+            {
+                return Ok(console);
             }
             // ③ 仍无法确定：交给 UI 让用户选，绝不静默猜测
             Err(Error::AmbiguousUserSid(hits))

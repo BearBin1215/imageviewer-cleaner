@@ -166,10 +166,8 @@ impl Quarantine {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             == Some(QUARANTINE_DIR_NAME);
-        if named_ours {
-            if let Some(top) = self.root.parent() {
-                v.insert(0, top.to_path_buf());
-            }
+        if named_ours && let Some(top) = self.root.parent() {
+            v.insert(0, top.to_path_buf());
         }
         v
     }
@@ -203,14 +201,14 @@ impl Quarantine {
                 }
             }
             sys.fs.ensure_dir(&level)?;
-            if self.restrict_acl {
-                if let Err(e) = sys.fs.restrict_to_admins(&level) {
-                    rep.warn(format!(
-                        "无法收紧隔离区权限（{}）：{e}；\
+            if self.restrict_acl
+                && let Err(e) = sys.fs.restrict_to_admins(&level)
+            {
+                rep.warn(format!(
+                    "无法收紧隔离区权限（{}）：{e}；\
                          本机其他用户可能改写备份文件",
-                        level.display()
-                    ));
-                }
+                    level.display()
+                ));
             }
         }
         Ok(())

@@ -170,7 +170,9 @@ fn parse_hex_bytes(hex: &str) -> Result<Vec<u8>> {
 /// 注册表原始值数据与 `.reg` 十六进制写法共用这一解码。
 pub(crate) fn decode_utf16(data: &[u8]) -> String {
     let u16s: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&c| c != 0)
         .collect();

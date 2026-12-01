@@ -245,7 +245,9 @@ impl RegistryBackend for Win32Registry {
             return Ok(None);
         }
         let u16s: Vec<u16> = buf
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&c| c != 0)
             .collect();

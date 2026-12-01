@@ -427,22 +427,22 @@ impl App {
 
     /// 每帧非阻塞地取后台扫描（备份列表、进程预检）的结果
     fn drain_side_tasks(&mut self) {
-        if let Some(rx) = &self.backups_rx {
-            if let Ok(list) = rx.try_recv() {
-                self.backups = list;
-                self.backups_rx = None;
-                // 列表变了之后把选中项夹回范围内，避免下标指向已消失的备份
-                if self.backup_choice >= self.backups.len() {
-                    self.backup_choice = 0;
-                }
+        if let Some(rx) = &self.backups_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.backups = list;
+            self.backups_rx = None;
+            // 列表变了之后把选中项夹回范围内，避免下标指向已消失的备份
+            if self.backup_choice >= self.backups.len() {
+                self.backup_choice = 0;
             }
         }
-        if let Some(rx) = &self.precheck_rx {
-            if let Ok(names) = rx.try_recv() {
-                self.running_on_open = names;
-                self.precheck_rx = None;
-                self.confirm_cleanup = true;
-            }
+        if let Some(rx) = &self.precheck_rx
+            && let Ok(names) = rx.try_recv()
+        {
+            self.running_on_open = names;
+            self.precheck_rx = None;
+            self.confirm_cleanup = true;
         }
     }
 }

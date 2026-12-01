@@ -63,10 +63,10 @@ pub fn locate_install_dir(sys: &SysContext, tables: &Tables, sid: &str) -> Resul
 fn via_process_image_path(sys: &SysContext, marker: &str) -> Option<PathBuf> {
     let procs = sys.process.list().ok()?;
     for p in procs.iter().filter(|p| p.name.eq_ignore_ascii_case(marker)) {
-        if let Some(img) = sys.process.image_path(p.pid).ok().flatten() {
-            if let Some(dir) = img.parent() {
-                return Some(dir.to_path_buf());
-            }
+        if let Some(img) = sys.process.image_path(p.pid).ok().flatten()
+            && let Some(dir) = img.parent()
+        {
+            return Some(dir.to_path_buf());
         }
     }
     None

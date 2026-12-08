@@ -1,10 +1,6 @@
 //! Windows 11 Fluent 浅色主题。
-//!
-//! 调色板、圆角、间距与自绘控件（复选框 / 开关 / 图标方块）集中在这里，
-//! `main.rs` 只引用这里的命名常量，不出现硬编码色值。
-//!
-//! 关于字重：内嵌的中文子集只有 Regular 一档，egui 自带字体也只有 Light/Regular，
-//! 因此层级全部靠「字号 + 颜色」表达，不使用 `RichText::strong()`（它不会真的变粗）。
+
+mod fonts;
 
 use eframe::egui;
 use egui::{
@@ -17,23 +13,23 @@ use imageviewer_cleaner_core::progress::Level;
 // ───────────────────────────── 调色板 ─────────────────────────────
 
 /// 窗口底色（Windows 11 设置页的浅灰）
-pub const PANEL: Color32 = Color32::from_rgb(0xF3, 0xF3, 0xF3);
+const PANEL: Color32 = Color32::from_rgb(0xF3, 0xF3, 0xF3);
 /// 卡片底色
-pub const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// 卡片描边
-pub const BORDER: Color32 = Color32::from_rgb(0xE5, 0xE5, 0xE5);
+const BORDER: Color32 = Color32::from_rgb(0xE5, 0xE5, 0xE5);
 /// 卡片内部分隔线
-pub const DIVIDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+const DIVIDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 /// Windows 11 强调色
-pub const ACCENT: Color32 = Color32::from_rgb(0x00, 0x67, 0xC0);
+const ACCENT: Color32 = Color32::from_rgb(0x00, 0x67, 0xC0);
 const ACCENT_HOVER: Color32 = Color32::from_rgb(0x1A, 0x76, 0xCB);
 const ACCENT_DOWN: Color32 = Color32::from_rgb(0x00, 0x5A, 0xA8);
 /// 正文
-pub const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+const TEXT: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
 /// 次级文字
 pub const TEXT_WEAK: Color32 = Color32::from_rgb(0x61, 0x61, 0x61);
 /// 成功 / 警告 / 危险
-pub const OK: Color32 = Color32::from_rgb(0x10, 0x7C, 0x10);
+const OK: Color32 = Color32::from_rgb(0x10, 0x7C, 0x10);
 pub const WARN: Color32 = Color32::from_rgb(0x9A, 0x62, 0x00);
 pub const DANGER: Color32 = Color32::from_rgb(0xA3, 0x2D, 0x2D);
 
@@ -63,13 +59,17 @@ const CTRL_RADIUS: u8 = 5;
 /// 按钮最小尺寸，保证弹窗与底部动作栏规格一致
 const BTN_SIZE: Vec2 = Vec2::new(88.0, 32.0);
 
+const BODY_SIZE: f32 = 14.0;
+const BODY_LINE_HEIGHT: f32 = 20.0;
+const SMALL_SIZE: f32 = 12.0;
+const SMALL_LINE_HEIGHT: f32 = 17.0;
+const HEADING_SIZE: f32 = 16.0;
+const HEADING_LINE_HEIGHT: f32 = 23.0;
+
 // ───────────────────────────── 主题安装 ─────────────────────────────
 
-/// 把主题写进 egui 的全局样式。在 `App` 创建时调用一次。
-///
-/// egui 0.36 起样式按主题分开存放，这里固定用浅色（不跟随系统），
-/// 只改 light 那一份。
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts::definitions());
     ctx.set_theme(egui::ThemePreference::Light);
     ctx.style_mut_of(egui::Theme::Light, |style| {
         style.visuals = visuals();
@@ -81,21 +81,25 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.scroll = egui::style::ScrollStyle::solid();
         style.spacing.window_margin = Margin::same(18);
 
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(17.0));
+        style.text_styles.extend([
+            (egui::TextStyle::Body, egui::FontId::proportional(BODY_SIZE)),
+            (
+                egui::TextStyle::Button,
+                egui::FontId::proportional(BODY_SIZE),
+            ),
+            (
+                egui::TextStyle::Small,
+                egui::FontId::proportional(SMALL_SIZE),
+            ),
+            (
+                egui::TextStyle::Monospace,
+                egui::FontId::monospace(SMALL_SIZE),
+            ),
+            (
+                egui::TextStyle::Heading,
+                egui::FontId::new(HEADING_SIZE, fonts::semibold_family()),
+            ),
+        ]);
     });
 }
 
@@ -110,7 +114,6 @@ fn visuals() -> egui::Visuals {
     v.popup_shadow = shadow(6, 18, 48);
     v.menu_corner_radius = CornerRadius::same(8);
 
-    // 让 ui.weak(...) 直接用主题的次级灰，不必到处写 RichText
     v.weak_text_color = Some(TEXT_WEAK);
     v.hyperlink_color = ACCENT;
     v.warn_fg_color = WARN;
@@ -199,6 +202,26 @@ pub fn dialog_frame() -> Frame {
         .shadow(shadow(16, 40, 70))
 }
 
+pub fn dialog_title(ui: &mut Ui, text: &str) {
+    ui.label(
+        semibold(text)
+            .heading()
+            .line_height(Some(HEADING_LINE_HEIGHT)),
+    );
+    ui.add_space(10.0);
+}
+
+pub fn dialog_footer(ui: &mut Ui, add_buttons: impl FnOnce(&mut Ui)) {
+    ui.add_space(16.0);
+    hline(ui, BORDER);
+    ui.add_space(12.0);
+    // 先添加的主按钮排在最右。
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add_buttons(ui);
+    });
+}
+
 /// 白底描边卡片。内部 `item_spacing` 归零，行距由各行的内边距控制，
 /// 这样分隔线才能横贯整张卡片。
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -234,7 +257,7 @@ pub fn row<R>(ui: &mut Ui, pad_y: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// 横贯可用宽度的 1px 分隔线。
-pub fn hline(ui: &mut Ui, color: Color32) {
+fn hline(ui: &mut Ui, color: Color32) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, color);
@@ -255,18 +278,35 @@ pub fn divider(ui: &mut Ui) {
 
 /// 小节标题（如「清理项目」）。
 pub fn section(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(13.0).color(TEXT));
+    ui.label(semibold(text));
     ui.add_space(8.0);
 }
 
-/// 次要说明文字。
-pub fn weak(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text).size(12.0).color(TEXT_WEAK))
+pub fn body(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .text_style(egui::TextStyle::Body)
+        .line_height(Some(BODY_LINE_HEIGHT))
+        .color(TEXT)
 }
 
-/// 主标题行（组件名 / 路径键名）
-pub fn strong(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text).size(13.5).color(TEXT))
+pub fn monospace(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .monospace()
+        .line_height(Some(SMALL_LINE_HEIGHT))
+        .color(TEXT)
+}
+
+pub fn secondary(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .small()
+        .line_height(Some(SMALL_LINE_HEIGHT))
+        .weak()
+}
+
+pub fn semibold(text: impl Into<String>) -> RichText {
+    body(text)
+        .family(fonts::semibold_family())
+        .variation(*b"wght", fonts::SEMIBOLD_WEIGHT)
 }
 
 // ───────────────────────────── 按钮 ─────────────────────────────
@@ -345,7 +385,12 @@ pub fn button(ui: &mut Ui, text: &str, kind: Btn, enabled: bool) -> Response {
 
         ui.add_enabled(
             enabled,
-            egui::Button::new(RichText::new(text).size(13.0).color(label)).min_size(BTN_SIZE),
+            egui::Button::new(
+                RichText::new(text)
+                    .line_height(Some(BODY_LINE_HEIGHT))
+                    .color(label),
+            )
+            .min_size(BTN_SIZE),
         )
     })
     .inner
@@ -482,10 +527,7 @@ pub enum Icon {
     User,
 }
 
-/// 浅蓝圆角方块 + 描边图标（Windows 11 设置页的观感）。
-///
-/// 图形用画笔自绘而非字符：字体子集里没有文件夹/人像字形，
-/// 依赖 egui 自带字体的回退可能出现豆腐块。
+/// 自绘图标，避免依赖字体的图标字形。
 pub fn icon_tile(ui: &mut Ui, icon: Icon, tile: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(tile), Sense::hover());
     if !ui.is_rect_visible(rect) {

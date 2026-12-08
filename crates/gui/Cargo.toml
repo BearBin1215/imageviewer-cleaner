@@ -16,15 +16,17 @@ test = false
 
 [dependencies]
 imageviewer-cleaner-core = { path = "../core" }
-# 关闭 wgpu 可减少约 8.5 MB 体积；必须保留 default_fonts（子集外的符号靠它回退）
+# 保留 egui 内置的等宽字体和符号字形，供缺字时回退。
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+# 用 egui 的解析器预检字面，避免无法解析的字体中断启动。
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+windows = { workspace = true, features = ["Win32_Graphics_DirectWrite", "Win32_System_SystemInformation"] }
 
 [features]
-# 默认嵌入中文字体子集：不嵌入的话界面中文会显示成方块
 default = ["embed-font"]
 # 开发期免提权，便于调试；发布构建不启用
 dev-no-elevation = []
-# 嵌入 assets/font_subset.ttf（由 tools/subset_font.py 生成）
+# 嵌入 Noto Sans SC 子集作为中文回退字体。
 embed-font = []
 
 [build-dependencies]

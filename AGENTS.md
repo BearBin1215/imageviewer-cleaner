@@ -42,7 +42,7 @@ cargo build --release -p imageviewer-cleaner-gui   # 发布构建（清单要求
 Workspace 由以下 crate 组成：
 
 - `crates/core`：全部业务逻辑，不依赖 GUI，可独立进行单元测试。
-- `crates/gui`：eframe/egui 界面。`theme.rs` 负责配色和自绘控件（Win11 Fluent 浅色主题），`main.rs` 负责布局和交互。
+- `crates/gui`：eframe/egui 界面。`theme.rs` 配置 Win11 Fluent 浅色主题，系统字体加载在 `theme/fonts.rs`，`main.rs` 负责布局和交互。
 
 **数据驱动**：`data/*.json`（候选安装路径、注册表键、扩展名、进程名、禁区、占位目标、客户端完整性判据）通过 `include_str!` 在编译期内嵌到 `core/src/data.rs` 中。网盘更新导致路径或键名变化时，只需修改 JSON，不需要修改代码逻辑，但仍需要重新编译。清理目标的相对路径定义在 `core/src/model.rs` 的 `ComponentId` 中。
 
@@ -54,4 +54,4 @@ Workspace 由以下 crate 组成：
 
 - **提交检查**：提交前检查门禁是否可以通过。
 - **发布流程**：推送 `v*` tag 会触发 release workflow。tag 必须与根 `Cargo.toml` 中的 `version` 一致，否则发布流程会中止。
-- **字体**：中文字体子集 `crates/gui/assets/font_subset.ttf` 由 `python tools/subset_font.py` 生成（GB2312 + ASCII + UI 符号），产物已提交仓库，日常构建无需重跑。`embed-font` feature 默认开启，保留 `default_fonts` 供子集未覆盖的字符回退。
+- **字体**：默认启用 `embed-font` 并保留 egui 的 `default_fonts` 以补充缺字。更新中文字体子集的步骤见 [README](README.md#从源码构建)。

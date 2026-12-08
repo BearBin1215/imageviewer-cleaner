@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "imageviewer-cleaner-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -862,11 +862,13 @@ dependencies = [
 
 [[package]]
 name = "imageviewer-cleaner-gui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "embed-resource",
  "imageviewer-cleaner-core",
+ "skrifa",
+ "windows",
 ]
 
 [[package]]

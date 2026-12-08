@@ -1,25 +1,4 @@
-# -*- coding: utf-8 -*-
-"""生成中文字体子集，供 GUI 嵌入。
-
-字符集 = GB2312 全部汉字 + ASCII + UI 符号集。
-
-为什么包含 UI 符号：`✓ ✗ ⚠` 与框线字符不在 GB2312 里。界面虽然保留
-`default_fonts` 作回退，把符号显式纳入子集后就不依赖回退了。
-
-用法：
-    python tools/subset_font.py
-    python tools/subset_font.py --font D:\\fonts\\NotoSansSC-VF.ttf
-
-产物：
-    crates/gui/assets/font_subset.ttf   （约 2.2 MB，提交进仓库）
-
-字体来源优先级：
-    1. --font 指定的路径
-    2. 系统已装的 NotoSansSC-VF.ttf
-    3. 环境变量 BCT_FONT_SRC
-
-字体更新时才需要重跑本脚本，日常构建不需要。
-"""
+"""生成包含 GB2312 汉字、ASCII 和常用符号的 Noto Sans SC 字体子集。"""
 
 from __future__ import annotations
 
@@ -30,25 +9,21 @@ from pathlib import Path
 
 try:
     from fontTools import subset
-    from fontTools.ttLib import TTFont
+    from fontTools.ttLib import TTFont, TTLibError
     from fontTools.varLib import instancer
 except ImportError:
-    sys.exit("缺少 fonttools，请先安装：pip install fonttools brotli")
+    sys.exit("缺少 fonttools，请运行 pip install fonttools。")
 
-REPO = Path(__file__).resolve().parent.parent
-OUT = REPO / "crates" / "gui" / "assets" / "font_subset.ttf"
+ASSETS = Path(__file__).resolve().parents[1] / "crates" / "gui" / "assets"
+SYSTEM_NOTO = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts" / "NotoSansSC-VF.ttf"
+REGULAR_WEIGHT = 400
+SEMIBOLD_WEIGHT = 600
 
-FALLBACK_FONTS = [
-    Path(r"C:\Windows\Fonts\NotoSansSC-VF.ttf"),
-    Path(r"C:\Windows\Fonts\msyh.ttc"),
-]
-
-# 界面用到的符号。GB2312 不包含这些码位。
 UI_SYMBOLS = (
     "✓✗⚠→←↑↓"
     "─│┌┐└┘├┤┬┴┼"
     "●○■□·"
-    "…—、。，：；！？（）【】《》「」"
+    "…—、。，：；！？（）【】《》「」“”‘’"
 )
 
 
@@ -64,69 +39,59 @@ def gb2312_chars() -> list[str]:
     return sorted(out)
 
 
-def pick_source(explicit: str | None) -> Path:
-    if explicit:
-        p = Path(explicit)
-        if not p.exists():
-            sys.exit(f"指定的字体不存在：{p}")
-        return p
-
-    env = os.environ.get("BCT_FONT_SRC")
-    if env and Path(env).exists():
-        return Path(env)
-
-    for p in FALLBACK_FONTS:
-        if p.exists():
-            return p
-
-    sys.exit(
-        "未找到可用字体。请用 --font 指定，"
-        "或设置环境变量 BCT_FONT_SRC，或安装 Noto Sans SC。"
-    )
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description="生成中文字体子集")
-    ap.add_argument("--font", help="源字体路径")
-    ap.add_argument("--out", default=str(OUT), help="输出路径")
+    ap.add_argument("--font", help="源字体路径，默认读取 BCT_FONT_SRC 或系统字体目录")
+    ap.add_argument("--out", type=Path, default=ASSETS / "font_subset.ttf", help="输出路径")
     args = ap.parse_args()
 
-    src = pick_source(args.font)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    specified = args.font or os.environ.get("BCT_FONT_SRC")
+    src = Path(specified) if specified else SYSTEM_NOTO
+    if not src.is_file():
+        sys.exit(f"找不到 Noto Sans SC 可变字体 {src}。可用 --font 指定。")
 
-    hanzi = gb2312_chars()
-    ascii_chars = "".join(chr(c) for c in range(0x20, 0x7F))
-    text = "".join(hanzi) + ascii_chars + UI_SYMBOLS
+    try:
+        source_font = TTFont(src, recalcTimestamp=False)
+    except TTLibError as error:
+        sys.exit(f"无法读取 Noto Sans SC 可变字体：{error}")
 
-    print(f"源字体   : {src}")
-    print(f"汉字     : {len(hanzi)}")
-    print(f"UI 符号  : {len(UI_SYMBOLS)}")
-    print(f"总字符数 : {len(set(text))}")
+    with source_font as font:
+        axes = font["fvar"].axes if "fvar" in font else ()
+        weight = next((axis for axis in axes if axis.axisTag == "wght"), None)
+        if (
+            font["name"].getBestFamilyName() != "Noto Sans SC"
+            or weight is None
+            or weight.minValue > REGULAR_WEIGHT
+            or weight.maxValue < SEMIBOLD_WEIGHT
+        ):
+            sys.exit(
+                f"请提供支持 {REGULAR_WEIGHT} 至 {SEMIBOLD_WEIGHT} 字重的 Noto Sans SC 可变字体。"
+            )
 
-    font = TTFont(src)
-    # 可变字体先固定到 Regular，得到体积更小的静态实例
-    if "fvar" in font:
+        opts = subset.Options()
+        opts.layout_features = ["*"]
+        opts.name_IDs = ["*"]
+        opts.notdef_outline = True
+        opts.recalc_bounds = True
+
+        ascii_chars = "".join(chr(c) for c in range(0x20, 0x7F))
+        subsetter = subset.Subsetter(options=opts)
+        subsetter.populate(text="".join(gb2312_chars()) + ascii_chars + UI_SYMBOLS)
+        subsetter.subset(font)
         instancer.instantiateVariableFont(
-            font, {"wght": 400}, inplace=True, updateFontNames=False
+            font,
+            {"wght": (REGULAR_WEIGHT, REGULAR_WEIGHT, SEMIBOLD_WEIGHT)},
+            inplace=True,
+            updateFontNames=True,
         )
+        # 发布包只有一个 EXE，许可证随字库一同嵌入。
+        license_text = (ASSETS / "OFL-NotoSansSC.txt").read_text(encoding="utf-8")
+        font["name"].setName(license_text, 13, 3, 1, 0x409)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        subset.save_font(font, str(args.out), opts)
 
-    opts = subset.Options()
-    opts.layout_features = ["*"]
-    opts.name_IDs = ["*"]
-    opts.notdef_outline = True
-    opts.recalc_bounds = True
-    opts.drop_tables += ["DSIG"]
-
-    s = subset.Subsetter(options=opts)
-    s.populate(text=text)
-    s.subset(font)
-    subset.save_font(font, str(out), opts)
-    font.close()
-
-    size_mb = out.stat().st_size / 1024 / 1024
-    print(f"\n已生成 {out}  ({size_mb:.2f} MB)")
-    print("把它提交进仓库即可；仅当字体上游更新时才需要重跑本脚本。")
+    size_mib = args.out.stat().st_size / 1024**2
+    print(f"已用 {src} 生成 {args.out}（{size_mib:.2f} MiB）。")
 
 
 if __name__ == "__main__":

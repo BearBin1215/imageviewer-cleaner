@@ -19,7 +19,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use eframe::egui;
-use egui::{Margin, RichText, Vec2};
+use egui::{Margin, Vec2};
 
 use imageviewer_cleaner_core::backup::{self, BackupInfo};
 use imageviewer_cleaner_core::clean;
@@ -31,10 +31,6 @@ use imageviewer_cleaner_core::progress::{Level, Progress, Reporter, Summary};
 use imageviewer_cleaner_core::sys::SysContext;
 
 use theme::{Btn, Icon};
-
-/// 中文字体子集（由 tools/subset_font.py 生成）
-#[cfg(feature = "embed-font")]
-const FONT: &[u8] = include_bytes!("../assets/font_subset.ttf");
 
 /// 日志区的内边距
 const LOG_MARGIN: Margin = Margin {
@@ -61,41 +57,10 @@ fn main() -> eframe::Result {
         "百度网盘捆绑组件清理工具",
         options,
         Box::new(|cc| {
-            install_fonts(cc);
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )
-}
-
-/// 注册中文字体。
-///
-/// 把子集前插到 `Proportional` 并保留 `default_fonts`，
-/// 这样子集之外的字符（符号等）可以回退到 egui 自带字体。
-fn install_fonts(cc: &eframe::CreationContext<'_>) {
-    #[cfg(feature = "embed-font")]
-    {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "cjk".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_static(FONT)),
-        );
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "cjk".to_owned());
-        fonts
-            .families
-            .entry(egui::FontFamily::Monospace)
-            .or_default()
-            .push("cjk".to_owned());
-        cc.egui_ctx.set_fonts(fonts);
-    }
-    #[cfg(not(feature = "embed-font"))]
-    {
-        let _ = cc;
-    }
 }
 
 /// 当前正在执行的任务，决定进度消息怎么解释
@@ -105,26 +70,6 @@ enum Task {
     Clean,
     Restore,
     DeleteBackup,
-}
-
-/// 弹窗底部：分隔线 + 右对齐按钮组。
-///
-/// 用 `right_to_left` 布局，先添加的按钮排在最右，
-/// 因此调用处按「主按钮 → 次按钮」的顺序添加，视觉上得到 `[次][主]`。
-fn dialog_footer(ui: &mut egui::Ui, add_buttons: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(16.0);
-    theme::hline(ui, theme::BORDER);
-    ui.add_space(12.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        add_buttons(ui);
-    });
-}
-
-/// 弹窗标题
-fn dialog_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(15.0).color(theme::TEXT));
-    ui.add_space(10.0);
 }
 
 /// 把 manifest 里的 `20261011-132600` 显示成 `2026-10-11 13:26:00`。
@@ -518,7 +463,7 @@ impl eframe::App for App {
                     if busy {
                         ui.add_space(10.0);
                         ui.add(egui::Spinner::new().size(16.0));
-                        theme::weak(ui, "处理中…");
+                        ui.label(theme::secondary("处理中…"));
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -547,13 +492,8 @@ impl eframe::App for App {
                                 theme::icon_tile(ui, *icon, 30.0);
                                 ui.add_space(10.0);
                                 ui.vertical(|ui| {
-                                    theme::weak(ui, key);
-                                    ui.label(
-                                        RichText::new(value)
-                                            .monospace()
-                                            .size(12.0)
-                                            .color(theme::TEXT),
-                                    );
+                                    ui.label(theme::secondary(*key));
+                                    ui.label(theme::monospace(value));
                                 });
                             });
                         });
@@ -563,10 +503,7 @@ impl eframe::App for App {
                 ui.add_space(6.0);
 
                 // ── 组件清单 ──
-                // 条目数量固定，限高滚动，避免把日志区挤没。
-                // 上限 320 大于全部条目的自然高度，窗口最小高度 680 也保证了
-                // 这里的内容完整显示——勾选前要看清全部组件，不能靠滚动隐藏。
-                // 勾选决定清理范围，组件之间互相独立。
+                // 限制清单高度，给下方的日志留出空间。
                 theme::section(ui, "清理项目");
                 match &self.detection {
                     Some(d) if !d.components.is_empty() => {
@@ -590,7 +527,7 @@ impl eframe::App for App {
                                                 theme::checkbox(ui, &mut v, on);
                                                 ui.add_space(11.0);
                                                 if present {
-                                                    theme::strong(ui, &c.label);
+                                                    ui.label(theme::semibold(&c.label));
                                                     // 详情右对齐到卡片内缘
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(
@@ -598,17 +535,20 @@ impl eframe::App for App {
                                                         ),
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.x = 8.0;
-                                                            theme::weak(ui, &c.detail);
+                                                            ui.label(theme::secondary(&c.detail));
                                                         },
                                                     );
                                                 } else {
                                                     // 已清理的条目保留在原位，避免列表突然变短让人以为出错
-                                                    theme::weak(ui, &c.label);
+                                                    ui.label(
+                                                        theme::body(&c.label)
+                                                            .color(theme::TEXT_WEAK),
+                                                    );
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(
                                                             egui::Align::Center,
                                                         ),
-                                                        |ui| theme::weak(ui, "已清理"),
+                                                        |ui| ui.label(theme::secondary("已清理")),
                                                     );
                                                 }
                                             });
@@ -622,7 +562,7 @@ impl eframe::App for App {
                             });
                     }
                     Some(_) => {
-                        theme::weak(ui, "未发现可清理的组件。");
+                        ui.label(theme::secondary("未发现可清理的组件。"));
                     }
                     None => {}
                 }
@@ -637,20 +577,17 @@ impl eframe::App for App {
                     theme::card(ui, |ui| {
                         theme::row(ui, 12, |ui| {
                             ui.vertical(|ui| {
-                                theme::strong(ui, "有目标正被其他程序占用");
-                                theme::weak(
-                                    ui,
+                                ui.label(theme::semibold("有目标正被其他程序占用"));
+                                ui.label(theme::secondary(
                                     "下列文件由不会自动退出的程序持有，清理时可能移不走。\
                                      关闭它们后点“重新探测”即可消除。",
-                                );
+                                ));
                                 for t in &d.locked_targets {
                                     let who =
                                         clean::describe_holders(&t.holders).unwrap_or_default();
                                     ui.label(
-                                        RichText::new(format!("{}    ← {who}", t.relative))
-                                            .monospace()
-                                            .size(12.0)
-                                            .color(theme::level_color(Level::Warn)),
+                                        theme::monospace(format!("{}    ← {who}", t.relative))
+                                            .color(theme::WARN),
                                     );
                                 }
                             });
@@ -667,11 +604,10 @@ impl eframe::App for App {
                             theme::toggle(ui, &mut self.harden, !busy);
                             ui.add_space(12.0);
                             ui.vertical(|ui| {
-                                theme::strong(ui, "阻止重新部署");
-                                theme::weak(
-                                    ui,
+                                ui.label(theme::semibold("阻止重新部署"));
+                                ui.label(theme::secondary(
                                     "在组件原位置放置同名的只读文件或目录，让客户端无法重建它们",
-                                );
+                                ));
                             })
                             .response
                             .on_hover_text(
@@ -696,14 +632,11 @@ impl eframe::App for App {
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
                                 if self.log.is_empty() {
-                                    theme::weak(ui, "暂无输出。");
+                                    ui.label(theme::secondary("暂无输出。"));
                                 }
                                 for (level, text) in &self.log {
                                     ui.label(
-                                        RichText::new(text)
-                                            .monospace()
-                                            .size(12.0)
-                                            .color(theme::level_color(*level)),
+                                        theme::monospace(text).color(theme::level_color(*level)),
                                     );
                                 }
                             });
@@ -722,21 +655,20 @@ impl eframe::App for App {
                 .frame(theme::dialog_frame())
                 .show(ui.ctx(), |ui| {
                     ui.set_width(412.0);
-                    dialog_title(ui, "清理完成");
-                    ui.label(
-                        RichText::new("清理已完成。请启动百度网盘，确认它能正常使用。")
-                            .size(13.0)
-                            .color(theme::TEXT),
-                    );
+                    theme::dialog_title(ui, "清理完成");
+                    ui.label(theme::body(
+                        "清理已完成。请启动百度网盘，确认它能正常使用。",
+                    ));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("若网盘反复启动失败、或弹出兼容模式窗口，请立即点【还原】。")
-                            .size(12.5)
+                        theme::body("若网盘反复启动失败、或弹出兼容模式窗口，请立即点【还原】。")
                             .color(theme::WARN),
                     );
                     ui.add_space(4.0);
-                    theme::weak(ui, "确认网盘能正常启动之后，再删除备份释放空间。");
-                    dialog_footer(ui, |ui| {
+                    ui.label(theme::secondary(
+                        "确认网盘能正常启动之后，再删除备份释放空间。",
+                    ));
+                    theme::dialog_footer(ui, |ui| {
                         if theme::primary_button(ui, "稍后再说").clicked() {
                             dismiss = true;
                         }
@@ -765,37 +697,24 @@ impl eframe::App for App {
                 .frame(theme::dialog_frame())
                 .show(ui.ctx(), |ui| {
                     ui.set_width(440.0);
-                    dialog_title(ui, "确认清理");
+                    theme::dialog_title(ui, "确认清理");
 
                     if !self.running_on_open.is_empty() {
+                        ui.label(theme::body("检测到百度网盘正在运行。").color(theme::WARN));
                         ui.label(
-                            RichText::new(format!(
-                                "检测到百度网盘正在运行：{}",
-                                self.running_on_open.join("、")
-                            ))
-                            .size(12.5)
-                            .color(theme::WARN),
+                            theme::monospace(self.running_on_open.join("  ")).color(theme::WARN),
                         );
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "建议先右键任务栏的网盘图标退出，这样不会被记成异常退出。",
-                            )
-                            .size(13.0)
-                            .color(theme::TEXT),
-                        );
-                        theme::weak(
-                            ui,
+                        ui.label(theme::body(
+                            "建议先右键任务栏的网盘图标退出，这样不会被记成异常退出。",
+                        ));
+                        ui.label(theme::secondary(
                             "直接继续则强制结束进程，网盘下次启动可能提示“异常退出”，点取消即可。",
-                        );
+                        ));
                         ui.add_space(12.0);
                     }
 
-                    ui.label(
-                        RichText::new("将执行以下改动，全部先备份到隔离区：")
-                            .size(13.0)
-                            .color(theme::TEXT),
-                    );
+                    ui.label(theme::body("将执行以下改动，全部先备份到隔离区："));
                     ui.add_space(8.0);
                     for id in self.selected() {
                         if let Some(c) = self
@@ -803,15 +722,15 @@ impl eframe::App for App {
                             .as_ref()
                             .and_then(|d| d.components.iter().find(|c| c.id == id))
                         {
-                            theme::strong(ui, &format!("· {}", c.label));
-                            theme::weak(ui, &format!("   {}", c.detail));
+                            ui.label(theme::semibold(format!("· {}", c.label)));
+                            ui.label(theme::secondary(format!("   {}", c.detail)));
                         }
                     }
 
                     ui.add_space(12.0);
-                    theme::weak(ui, "清理期间请不要关闭窗口。");
+                    ui.label(theme::secondary("清理期间请不要关闭窗口。"));
 
-                    dialog_footer(ui, |ui| {
+                    theme::dialog_footer(ui, |ui| {
                         if theme::primary_button(ui, "开始清理").clicked() {
                             go = true;
                         }
@@ -841,30 +760,22 @@ impl eframe::App for App {
                 .frame(theme::dialog_frame())
                 .show(ui.ctx(), |ui| {
                     ui.set_width(412.0);
-                    dialog_title(ui, "删除备份");
-                    ui.label(
-                        RichText::new(format!("将删除备份：{}", dir.display()))
-                            .monospace()
-                            .size(12.0)
-                            .color(theme::TEXT),
-                    );
+                    theme::dialog_title(ui, "删除备份");
+                    ui.label(theme::body("将删除备份："));
+                    ui.label(theme::monospace(dir.display().to_string()));
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("删除后无法再用这份备份还原，请确认网盘一切正常。")
-                            .size(12.5)
+                        theme::body("删除后无法再用这份备份还原，请确认网盘一切正常。")
                             .color(theme::DANGER),
                     );
                     if backups.len() > 1 {
                         ui.add_space(6.0);
-                        theme::weak(
-                            ui,
-                            &format!(
-                                "共有 {} 份备份，本次只删除这一份，其余保留。",
-                                backups.len()
-                            ),
-                        );
+                        ui.label(theme::secondary(format!(
+                            "共有 {} 份备份，本次只删除这一份，其余保留。",
+                            backups.len()
+                        )));
                     }
-                    dialog_footer(ui, |ui| {
+                    theme::dialog_footer(ui, |ui| {
                         if theme::danger_button(ui, "删除").clicked() {
                             go = true;
                         }
@@ -898,12 +809,11 @@ impl eframe::App for App {
                 .frame(theme::dialog_frame())
                 .show(ui.ctx(), |ui| {
                     ui.set_width(460.0);
-                    dialog_title(ui, "确认还原");
+                    theme::dialog_title(ui, "确认还原");
                     ui.add_space(6.0);
-                    theme::weak(
-                        ui,
+                    ui.label(theme::secondary(
                         "务必确认该备份是你清理时生成的。来源不明的备份不要还原。",
-                    );
+                    ));
                     ui.add_space(10.0);
 
                     egui::ScrollArea::vertical()
@@ -924,20 +834,17 @@ impl eframe::App for App {
                                             }
                                             ui.add_space(11.0);
                                             ui.vertical(|ui| {
-                                                theme::strong(ui, &fmt_stamp(&b.started_at));
+                                                ui.label(theme::semibold(fmt_stamp(&b.started_at)));
                                                 let detail = if b.manifest_ok {
-                                                    format!(
-                                                        "{} 个动作 · {}",
-                                                        b.actions,
-                                                        b.dir.display()
-                                                    )
+                                                    format!("{} 个动作", b.actions)
                                                 } else {
-                                                    format!(
-                                                        "manifest 无法读取 · {}",
-                                                        b.dir.display()
-                                                    )
+                                                    "manifest 无法读取".to_owned()
                                                 };
-                                                theme::weak(ui, &detail);
+                                                ui.label(theme::secondary(detail));
+                                                ui.label(
+                                                    theme::monospace(b.dir.display().to_string())
+                                                        .color(theme::TEXT_WEAK),
+                                                );
                                             });
                                         });
                                     });
@@ -948,15 +855,13 @@ impl eframe::App for App {
                     ui.add_space(10.0);
                     if !selected_ok {
                         ui.label(
-                            RichText::new("选中的备份无法读取，不能用于还原。")
-                                .size(12.5)
-                                .color(theme::DANGER),
+                            theme::body("选中的备份无法读取，不能用于还原。").color(theme::DANGER),
                         );
                         ui.add_space(6.0);
                     }
-                    theme::weak(ui, "还原期间请不要关闭窗口。");
+                    ui.label(theme::secondary("还原期间请不要关闭窗口。"));
 
-                    dialog_footer(ui, |ui| {
+                    theme::dialog_footer(ui, |ui| {
                         if theme::primary_button(ui, "开始还原").clicked() {
                             go = true;
                         }
